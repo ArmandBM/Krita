@@ -1,0 +1,201 @@
+name: Krita Technical Debt Agent
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Criar PRs draft (false = somente diagnóstico)
+        type: boolean
+        default: true
+      max_findings:
+          description: Número máximo de débitos técnicos identificados
+          type: choice
+          options:
+            - '1'
+            - '2'
+            - '3'
+            - '4'
+            - '5'
+            - '6'
+            - '7'
+            - '8'
+            - '9'
+            - '10'
+          default: '2'
+      baseline_only:
+        description: Compilar e testar somente o código original (sem IA)
+        type: boolean
+        default: false
+      module:
+        description: Escopo de investigação e remediação
+        type: choice
+        options:
+          - libs/image
+          - libs/ui
+          - libs/brush
+          - libs/pigment
+          - libs/resources
+          - libs/flake
+          - libs
+          - plugins
+          - krita
+          - all
+        default: libs/image
+      model:
+        description: Modelo de IA utilizado
+        type: choice
+        options:
+          - openai/gpt-6.1-sol
+          - anthropic/claude-opus-5.5
+          - google/gemini-pro-latest
+          - google/gemini-flash-latest
+          - z-ai/glm-5.3
+          - moonshotai/kimi-k3
+        default: openai/gpt-6.1-sol
+permissions: {}
+concurrency:
+  group: technical-debt-agent
+  cancel-in-progress: false
+jobs:
+  analyze:
+    if: github.ref_name == github.event.repository.default_branch && !inputs.baseline_only
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install -g @openai/codex
+      - name: Configure Codex for NanoGPT
+        run: |
+          mkdir -p "$HOME/.codex"
+          cp technical-debt-agent/config.toml "$HOME/.codex/config.toml"
+      - name: Collect context
+        env:
+          GH_TOKEN: ${{ github.token }}
+          AI_MODEL: ${{ inputs.model }}
+        run: |
+          gh issue list \
+            --state all \
+            --limit 50 \
+            --json number,title,body,state,comments \
+            > "$RUNNER_TEMP/issues.json"
+          gh pr list \
+            --state all \
+            --limit 100 \
+            --json number,title,body,headRefName,state,comments,author \
+            > "$RUNNER_TEMP/pull-requests.json"
+          gh pr list --state open --limit 1000 \
+            --json number,title,body,headRefName,state,comments,author \
+            > "$RUNNER_TEMP/open-pull-requests.json"
+          python technical-debt-agent/filter_context.py \
+            "$RUNNER_TEMP/issues.json" \
+            "$RUNNER_TEMP/pull-requests.json" \
+            "$RUNNER_TEMP/context.json" \
+            "$RUNNER_TEMP/open-pull-requests.json"
+          rm -f "$RUNNER_TEMP/open-pull-requests.json" "$RUNNER_TEMP/pull-requests.json" "$RUNNER_TEMP/issues.json"
+      - name: Analyze and propose changes
+        env:
+          NANOGPT_API_KEY: ${{ secrets.NANOGPT_API_KEY }}
+          DEBT_CONTEXT: ${{ runner.temp }}/context.json
+          PUBLISH: ${{ inputs.publish }}
+          MAX_FINDINGS: ${{ inputs.max_findings }}
+          MAX_DISCOVERY_ROUNDS: "3"
+          DEBT_SCOPE: ${{ inputs.module }}
+          AI_MODEL: ${{ inputs.model }}
+        run: python technical-debt-agent/agent.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: debt-proposals
+          path: ${{ runner.temp }}/debt-output/
+          if-no-files-found: error
+  validate:
+    needs: analyze
+    if: always() && !cancelled() && github.ref_name == github.event.repository.default_branch && (inputs.baseline_only || (inputs.publish && needs.analyze.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Qt5 and Krita dependencies
+        run: bash technical-debt-agent/install-deps-ubuntu.sh
+      - name: Restore compiler cache
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/krita-ccache
+          key: ${{ runner.os }}-${{ runner.arch }}-krita-qt5-ccache-v1-${{ hashFiles('technical-debt-agent/install-deps-ubuntu.sh', 'technical-debt-agent/build-and-test.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-krita-qt5-ccache-v1-${{ hashFiles('technical-debt-agent/install-deps-ubuntu.sh', 'technical-debt-agent/build-and-test.sh') }}-
+      - uses: actions/download-artifact@v4
+        if: "!inputs.baseline_only"
+        with:
+          name: debt-proposals
+          path: ${{ runner.temp }}/proposals
+      - name: Validate baseline and patches
+        env:
+          DEBT_SCOPE: ${{ inputs.module }}
+          AI_MODEL: ${{ inputs.model }}
+          BASELINE_ONLY: ${{ inputs.baseline_only }}
+          KRITA_BUILD_JOBS: "2"
+          CCACHE_DIR: ${{ runner.temp }}/krita-ccache
+          CCACHE_MAXSIZE: "2G"
+        run: |
+          python technical-debt-agent/validate.py "$RUNNER_TEMP/proposals" "$RUNNER_TEMP/validated"
+      - name: Save compiler cache from baseline-only run
+        if: always() && !cancelled() && inputs.baseline_only
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/krita-ccache
+          key: ${{ runner.os }}-${{ runner.arch }}-krita-qt5-ccache-v1-${{ hashFiles('technical-debt-agent/install-deps-ubuntu.sh', 'technical-debt-agent/build-and-test.sh') }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: validated-proposals
+          path: ${{ runner.temp }}/validated/
+          if-no-files-found: warn
+  publish:
+    needs: validate
+    if: inputs.publish && !inputs.baseline_only && needs.validate.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: validated-proposals
+          path: ${{ runner.temp }}/validated
+      - name: Open draft PRs only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.repository.default_branch }}
+          AI_MODEL: ${{ inputs.model }}
+          DEBT_SCOPE: ${{ inputs.module }}
+        run: python technical-debt-agent/publish.py "$RUNNER_TEMP/validated"

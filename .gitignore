@@ -11,6 +11,8 @@ qtcreator-build
 .kateconfig
 CMakeLists.txt.user*
 .directory
+# Krita template categories are required application resources.
+!/krita/data/templates/*/.directory
 *.autosave
 *.swp
 .gdb_history

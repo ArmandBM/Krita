@@ -1,0 +1,8 @@
+model_provider = "nanogpt"
+model = "openai/gpt-6.1-sol"
+
+[model_providers.nanogpt]
+name = "NanoGPT"
+base_url = "https://api.nano-gpt.com/api/v1"
+env_key = "NANOGPT_API_KEY"
+wire_api = "responses"

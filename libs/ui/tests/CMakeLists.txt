@@ -24,6 +24,30 @@ kis_add_tests(
     LINK_LIBRARIES kritaui kritalibkis kritatestsdk
     )
 
+# Qt5 shipped by Linux distributions may lack the Krita HDR extensions.
+# Probe the actual API instead of assuming every Qt5 build provides it.
+if (QT_MAJOR_VERSION STREQUAL "5")
+    include(CheckCXXSourceCompiles)
+    include(CMakePushCheckState)
+    cmake_push_check_state(RESET)
+    set(CMAKE_REQUIRED_LIBRARIES Qt5::Gui)
+    check_cxx_source_compiles("
+        #include <QSurfaceFormat>
+        int main() {
+            QSurfaceFormat format;
+            format.setColorSpace(QSurfaceFormat::scRGBColorSpace);
+            format.setColorSpace(QSurfaceFormat::bt2020PQColorSpace);
+            return 0;
+        }" KRITA_TEST_QT5_HDR_COLOR_SPACES)
+    cmake_pop_check_state()
+    if (KRITA_TEST_QT5_HDR_COLOR_SPACES)
+        target_compile_definitions(KisSurfaceColorSpaceWrapperTest PRIVATE KRITA_TEST_QT5_HDR_COLOR_SPACES=1)
+        message(STATUS "KisSurfaceColorSpaceWrapperTest: native Qt5 HDR checks enabled")
+    else()
+        message(STATUS "KisSurfaceColorSpaceWrapperTest: native Qt5 HDR checks will be skipped (Qt extension unavailable); SDR and wrapper checks remain enabled")
+    endif()
+endif()
+
 kis_add_tests(
     kis_doc2_test.cpp
     kis_file_layer_test.cpp
