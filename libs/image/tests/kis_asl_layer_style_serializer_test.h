@@ -17,6 +17,7 @@ private Q_SLOTS:
     void testWriting();
     void testWritingGlobalPatterns();
     void testReadMultipleStyles();
+    void testCurveRoundTrip();
 
     void testWritingGradients();
 };
