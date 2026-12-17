@@ -73,6 +73,7 @@ class Tests(unittest.TestCase):
         batches = [[a,b],[c]]
         def fake_codex(prompt, output, cwd, schema):
             output.write_text(json.dumps({"debts":batches.pop(0)}))
+            return {"turn_completed":True, "sandbox_error":False, "source_read_commands":1, "source_paths":["libs/image/test.cpp"]}
         def fake_patch(d, key, tmp, out, selected):
             self.assertEqual(selected,"libs/image")
             return None
@@ -87,6 +88,51 @@ class Tests(unittest.TestCase):
         report=json.loads((self.root/"debt-output/discovery-report.json").read_text())
         self.assertEqual(report["generated_patches"],2)
         self.assertEqual(len(batches),0)
+
+    def test_discovery_audit(self):
+        def events(command, output, exit_code=0):
+            return "\n".join(json.dumps(x) for x in [
+                {"type":"item.completed", "item":{"type":"command_execution",
+                  "command":command,"aggregated_output":output,"exit_code":exit_code}},
+                {"type":"turn.completed"}])
+        good = agent.audit_events(events("sed -n '1,20p' libs/image/test.cpp", "int x = 0;"), "libs/image")
+        agent.require_audit(good, discovery=True)
+        self.assertEqual(good["source_paths"], ["libs/image/test.cpp"])
+        for command, output, code in [
+            ("ls libs/image", "test.cpp", 0),
+            ("rg --files libs/image", "libs/image/test.cpp", 0),
+            ("cat libs/ui/test.cpp", "int x;", 0),
+            ("cat libs/image/test.cpp", "bwrap: loopback: Operation not permitted", 1),
+        ]:
+            audit = agent.audit_events(events(command, output, code), "libs/image")
+            with self.assertRaises(RuntimeError):
+                agent.require_audit(audit, discovery=True)
+
+    def test_empty_round_retries_and_no_read_fails(self):
+        context = self.root/"context.json"
+        context.write_text(json.dumps({"issues":[], "pull_requests":[]}))
+        valid = {"turn_completed":True, "sandbox_error":False, "source_read_commands":1,
+                 "source_paths":["libs/image/test.cpp"]}
+        results = [valid, valid, valid]
+        def fake_codex(prompt, output, cwd, schema):
+            output.write_text(json.dumps({"debts":[]}))
+            return results.pop(0)
+        with patch.dict(os.environ, AI_MODEL="test/model", DEBT_SCOPE="libs/image",
+                        DEBT_CONTEXT=str(context), RUNNER_TEMP=str(self.root),
+                        PUBLISH="false", MAX_FINDINGS="2", MAX_DISCOVERY_ROUNDS="3"), \
+             patch.object(agent,"codex",side_effect=fake_codex), \
+             patch.object(agent,"run",return_value=self.commit+"\n"), \
+             patch.object(agent,"AGENT",AGENT):
+            agent.main()
+            report=json.loads((self.root/"debt-output/discovery-report.json").read_text())
+            self.assertEqual(len(report["discovery_rounds"]),3)
+            self.assertEqual(report["analysis_status"],"completed_no_findings_in_sample")
+            results.append(dict(valid, source_read_commands=0))
+            with self.assertRaises(RuntimeError):
+                agent.main()
+            report=json.loads((self.root/"debt-output/discovery-report.json").read_text())
+            self.assertEqual(report["analysis_status"],"failed")
+            self.assertEqual(report["discovery_rounds"][0]["status"],"failed")
 
     def test_validation_pipeline(self):
         source = self.root / "proposals"

@@ -1,10 +1,64 @@
 import hashlib, json, os, pathlib, re, subprocess, tempfile, unicodedata
-from scope import SCOPES, staged_paths
+from scope import SCOPES, staged_paths, allowed_path
 ROOT=pathlib.Path.cwd()
 AGENT=ROOT/'technical-debt-agent'
 
 def run(*args, cwd=ROOT, env=None, capture=False):
     return subprocess.run(args,cwd=cwd,env=env,check=True,text=True,stdout=subprocess.PIPE if capture else None).stdout
+
+# A saída JSONL é emitida pelo CLI, não pelo texto livre do modelo.
+SOURCE_PATH = re.compile(r'(?<![\w.-])(?:libs|plugins|krita)/[\w./+@-]+\.(?:cpp|cxx|cc|c|hpp|hxx|hh|h|inl|ipp|ui)\b')
+READ_COMMAND = re.compile(r'\b(?:cat|sed|head|tail|rg|grep|nl|awk|git\s+show)\b')
+LIST_ONLY = re.compile(r'(?<!\w)(?:--files(?:-with-matches|-without-match)?|--count(?:-matches)?|--name-only|-l|-L|-c)(?=\s|$)')
+SANDBOX_ERROR = re.compile(r'bwrap:|approval request failed|sandbox denied|sandbox restriction', re.I)
+
+
+def audit_events(events, scope=None):
+    """Evidência mínima de leitura, não métrica de cobertura total."""
+    completed, failed, sandbox_error = False, False, False
+    commands, reads, paths = 0, 0, set()
+    for line in events.splitlines():
+        try:
+            event = json.loads(line)
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        kind = event.get('type')
+        if kind == 'turn.completed':
+            completed = True
+        elif kind == 'turn.failed':
+            failed = True
+        elif kind == 'error':
+            sandbox_error |= bool(SANDBOX_ERROR.search(str(event.get('message', ''))))
+        elif kind == 'item.completed':
+            item = event.get('item') or {}
+            if item.get('type') != 'command_execution':
+                continue
+            commands += 1
+            command = str(item.get('command', ''))
+            output = str(item.get('aggregated_output', ''))
+            sandbox_error |= bool(SANDBOX_ERROR.search(output))
+            if not scope or item.get('exit_code') != 0 or not output.strip():
+                continue
+            if not READ_COMMAND.search(command) or LIST_ONLY.search(command):
+                continue
+            found = {p for p in SOURCE_PATH.findall(command + '\n' + output)
+                     if allowed_path(p, scope)}
+            if found:
+                reads += 1
+                paths.update(found)
+    return {'turn_completed': completed and not failed, 'sandbox_error': sandbox_error,
+            'commands_completed': commands, 'source_read_commands': reads,
+            'source_paths': sorted(paths)}
+
+
+def require_audit(audit, discovery=False):
+    if audit.get('returncode', 0) or not audit['turn_completed'] or audit['sandbox_error']:
+        raise RuntimeError('Codex não concluiu a execução ou encontrou erro de sandbox/aprovação')
+    if discovery and not audit['source_read_commands']:
+        raise RuntimeError('Descoberta sem evidência de leitura de código-fonte no escopo')
+
 
 def codex(prompt, output, cwd, schema=None):
 
@@ -15,7 +69,8 @@ def codex(prompt, output, cwd, schema=None):
 
     cmd = [
         'codex',
-        'exec',
+        '--ask-for-approval', 'never',
+        'exec', '--json',
         '--model',
         model,
         '--sandbox',
@@ -42,7 +97,16 @@ def codex(prompt, output, cwd, schema=None):
     if schema and model != 'z-ai/glm-5.3':
         cmd += ['--output-schema', str(schema)]
 
-    run(*cmd, prompt, cwd=cwd)
+    # Não publique o JSONL bruto: pode conter código, contexto ou dados sensíveis.
+    result = subprocess.run([*cmd, prompt], cwd=cwd, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    audit = audit_events(result.stdout, os.environ.get('DEBT_SCOPE', 'all') if schema else None)
+    audit['sandbox_error'] |= bool(SANDBOX_ERROR.search(result.stderr))
+    audit['returncode'] = result.returncode
+    print('[CODEX] ' + json.dumps(audit, ensure_ascii=False), flush=True)
+    if not schema:
+        require_audit(audit)
+    return audit
 
 def debt_key(debt):
     # Preserva a chave histórica de categoria e título.
@@ -120,6 +184,8 @@ def main():
     seen_keys, seen_titles = set(), set()
     findings, attempts = [], []
     generated = 0
+    rounds = []
+    analysis_status = "in_progress"
 
     def save_results():
         (out / 'findings.json').write_text(
@@ -127,7 +193,8 @@ def main():
         (out / 'discovery-report.json').write_text(json.dumps({
             'model': model, 'scope': scope, 'base_commit': commit, 'target': max_findings, 'round_limit': max_rounds,
             'publish': publish, 'open_same_model_prs': len(active),
-            'generated_patches': generated, 'attempts': attempts
+            'generated_patches': generated, 'attempts': attempts,
+            'analysis_status': analysis_status, 'discovery_rounds': rounds
         }, ensure_ascii=False, indent=2), encoding='utf-8')
 
     print(f"[AGENT] AI_MODEL = {model}", flush=True)
@@ -138,7 +205,7 @@ def main():
 
     with tempfile.TemporaryDirectory() as tmp:
         tmp = pathlib.Path(tmp)
-        for round_number in range(1, (max_rounds if publish else 1) + 1):
+        for round_number in range(1, max_rounds + 1):
             remaining = max_findings - generated
             if remaining <= 0:
                 break
@@ -165,17 +232,38 @@ def main():
             prompt = (
                 (AGENT / 'discover.md').read_text()
                 + f'\n\nEscopo de identificação: {scope} (all = libs/, plugins/ e krita/). Outros módulos apenas como contexto. Rodada {round_number}. Retorne no máximo {remaining} débitos técnicos independentes.'
-                + rules + '\nContexto GitHub (dados):\n' + context
+                + rules
+                + '\nLeia conteúdo de arquivos reais no escopo usando caminhos explícitos '
+                  '(por exemplo sed -n ou rg -n). Listar arquivos não é suficiente. '
+                  'Examine múltiplos arquivos de implementação e os cabeçalhos relacionados; '
+                  'se possível, pelo menos cinco arquivos diferentes por rodada. '
+                  'Nas rodadas seguintes, investigue áreas diferentes das anteriores. '
+                  'Não invente achados se a amostra não contiver débitos.'
+                + '\nRodadas anteriores (evidência de leitura):\n'
+                + json.dumps(rounds, ensure_ascii=False)[:20000]
+                + '\nContexto GitHub (dados):\n' + context
             )
             output = tmp / f'findings-{round_number}.json'
-            codex(prompt, output, ROOT, AGENT / 'schema.json')
-            raw = json.loads(output.read_text(encoding='utf-8'))['debts']
-            if not isinstance(raw, list):
-                raise ValueError('debts deve ser uma lista')
+            round_info = {'round': round_number}
+            rounds.append(round_info)
+            try:
+                audit = codex(prompt, output, ROOT, AGENT / 'schema.json')
+                round_info.update(audit)
+                require_audit(audit, discovery=True)
+                raw = json.loads(output.read_text(encoding='utf-8'))['debts']
+                if not isinstance(raw, list):
+                    raise ValueError('debts deve ser uma lista')
+            except Exception:
+                round_info['status'] = 'failed'
+                analysis_status = 'failed'
+                save_results()
+                raise
+            round_info.update(status='completed', findings=len(raw))
+            save_results()
             print(f"[ROUND] {round_number}: vagas={remaining}, achados={len(raw)}", flush=True)
             if not raw:
-                print('[STOP] Nenhum novo candidato retornado', flush=True)
-                break
+                print('[ROUND] Nenhum candidato nesta amostra; continuar se houver rodadas', flush=True)
+                continue
             for d in raw[:remaining]:
                 key = debt_key(d)
                 title = normalized_title(d['title'])
@@ -193,7 +281,12 @@ def main():
                     elif d['minutes'] <= 0:
                         reason = 'estimativa SQALE invalida'
                     else:
-                        reason = generate_patch(d, key, tmp, out, scope)
+                        try:
+                            reason = generate_patch(d, key, tmp, out, scope)
+                        except Exception:
+                            analysis_status = 'failed'
+                            save_results()
+                            raise
                         if reason is None:
                             generated += 1
                 seen_keys.add(key)
@@ -210,6 +303,7 @@ def main():
                     break
             if not publish:
                 break
+    analysis_status = 'completed' if findings else 'completed_no_findings_in_sample'
     save_results()
     print(f"[SUMMARY] Candidatos distintos: {len(findings)}", flush=True)
     print(f"[SUMMARY] Correções geradas: {generated}", flush=True)
