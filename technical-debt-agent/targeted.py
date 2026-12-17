@@ -1,5 +1,6 @@
 """Select build targets and CTest cases from the configured CMake project."""
 import json
+import os
 import pathlib
 import re
 import subprocess
@@ -106,11 +107,34 @@ def includes_changed(source, test_sources, changed):
     return False
 
 
-def select(source, targets, tests, changed, scope):
+# Mapeamentos revisados no código do Krita, inclusive despacho por plugin.
+# Não permitem a IA selecionar arbitrariamente testes ou alvos.
+REVIEWED = {
+    "libs/brush/kis_text_brush_factory.cpp": ("kritalibbrush", "KisBrushModelTest", "libs/brush/tests", False),
+    "libs/brush/kis_text_brush_factory.h": ("kritalibbrush", "KisBrushModelTest", "libs/brush/tests", False),
+    "plugins/impex/rgbe/RGBEImport.cpp": ("kritargbeimport", "kis_rgbe_test", "plugins/impex/rgbe/tests", True),
+    "plugins/impex/rgbe/RGBEImport.h": ("kritargbeimport", "kis_rgbe_test", "plugins/impex/rgbe/tests", True),
+}
+
+
+def reviewed_tests(path, owners, registered, targets):
+    if path not in REVIEWED:
+        return set()
+    owner_name, test_name, test_dir, runtime_plugin = REVIEWED[path]
+    production = {u for u in owners if targets[u]["name"] == owner_name}
+    if not production:
+        return set()
+    return {u for u in registered if targets[u]["name"] == test_name
+            and targets[u]["dir"] == test_dir
+            and (runtime_plugin or production.intersection(dependencies(u, targets)))}
+
+
+def select(source, targets, tests, changed, scope, allow_partial=False):
     registered = registered_targets(targets, tests)
     selected = set()
     build_ids = set()
     evidence = {}
+    untested = []
     if not changed:
         # Baseline-only is deliberately restricted to an explicitly chosen library.
         if not re.fullmatch(r"libs/[^/]+", scope):
@@ -152,14 +176,21 @@ def select(source, targets, tests, changed, scope):
                     }
                     if named or includes_changed(source, t["sources"], path):
                         related.add(u)
-            if not owners or not related:
-                raise ValueError(f"No reliable target/test mapping for {path}; proposal blocked")
+                related |= reviewed_tests(path, production, registered, targets)
+            if not owners or (is_test and not related):
+                raise ValueError(f"No reliable build target for {path}; proposal blocked")
+            if not related:
+                if not allow_partial:
+                    raise ValueError(f"No reliable target/test mapping for {path}; proposal blocked")
+                untested.append(path)
             build_ids |= owners
             selected |= related
             evidence[path] = {"targets": sorted(targets[u]["name"] for u in owners),
                               "tests": sorted(registered[u] for u in related)}
-    if not selected:
+    if not selected and (not allow_partial or not changed):
         raise ValueError("No related registered tests; proposal blocked")
+    if not build_ids and not selected:
+        raise ValueError("No build targets; proposal blocked")
     # Prevent CTest fixture/dependency expansion into unrelated cases.
     chosen = {registered[u] for u in selected}
     for test in tests:
@@ -170,7 +201,7 @@ def select(source, targets, tests, changed, scope):
                 raise ValueError(f"Test {test['name']} uses fixtures/dependencies; needs manual mapping")
     build_ids |= selected
     return {"targets": sorted({targets[u]["name"] for u in build_ids}),
-            "tests": sorted(chosen), "evidence": evidence,
+            "tests": sorted(chosen), "evidence": evidence, "untested_paths": sorted(untested),
             "test_artifacts": {registered[u]: targets[u]["artifacts"] for u in sorted(selected)}}
 
 
@@ -178,19 +209,23 @@ def main():
     action, src, bld, plan_path, changed_path, scope = sys.argv[1:7]
     source, build, plan_path = pathlib.Path(src).resolve(), pathlib.Path(bld).resolve(), pathlib.Path(plan_path)
     if action == "plan":
-        plan = select(source, load_targets(source, build), tests_json(build),
-                      read_json(pathlib.Path(changed_path)), scope)
+        changed = read_json(pathlib.Path(changed_path))
+        plan = select(source, load_targets(source, build), tests_json(build), changed, scope,
+                      allow_partial=bool(changed) and os.environ.get("VALIDATION_POLICY") == "flexible")
         plan_path.write_text(json.dumps(plan, indent=2), encoding="utf-8")
         print("[TARGETED] " + json.dumps(plan, ensure_ascii=False), flush=True)
     elif action == "execute":
         plan = read_json(plan_path)
         if len(sys.argv) > 7 and sys.argv[7]:
             baseline = read_json(pathlib.Path(sys.argv[7]))
-            if any(plan[k] != baseline[k] for k in ("targets", "tests", "test_artifacts")):
+            if any(plan[k] != baseline[k] for k in ("targets", "tests", "test_artifacts", "untested_paths")):
                 raise ValueError("Patch plan differs from baseline; refusing to run different tests")
         jobs = __import__("os").environ.get("KRITA_BUILD_JOBS", "2")
         subprocess.run(["cmake", "--build", str(build), "--parallel", jobs,
                         "--target", *plan["targets"]], check=True)
+        if not plan["tests"]:
+            print("[TARGETED] Compilação concluída; nenhum teste relacionado selecionado.", flush=True)
+            return
         # Re-query after build: verify registered tests really point to selected executables.
         discovered = {t["name"]: t for t in tests_json(build)}
         for name, artifacts in plan["test_artifacts"].items():

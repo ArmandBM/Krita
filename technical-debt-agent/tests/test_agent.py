@@ -227,6 +227,89 @@ class Tests(unittest.TestCase):
         self.assertEqual(plan["tests"],["libs-image-case"])
         self.assertEqual(plan["targets"],["case"])
 
+    def test_flexible_selection_and_reviewed_mappings(self):
+        def target(name, directory, sources, deps=(), kind="SHARED_LIBRARY"):
+            return {"name":name, "dir":directory, "sources":sources,
+                    "deps":set(deps), "type":kind, "artifacts":[]}
+        brush="libs/brush/kis_text_brush_factory.cpp"
+        hdr="plugins/impex/rgbe/RGBEImport.cpp"
+        unrelated="libs/brush/unmapped.cpp"
+        targets={
+            "brush": target("kritalibbrush","libs/brush",[brush,unrelated]),
+            "hdr": target("kritargbeimport","plugins/impex/rgbe",[hdr],kind="MODULE_LIBRARY"),
+            "testbrush": target("KisBrushModelTest","libs/brush/tests",[],["brush"],"EXECUTABLE"),
+            "testhdr": target("kis_rgbe_test","plugins/impex/rgbe/tests",[],[],"EXECUTABLE"),
+            "other": target("other_test","libs/brush/tests",[],["brush"],"EXECUTABLE"),
+        }
+        tests=[{"name":"KisBrushModelTest"},{"name":"kis_rgbe_test"},{"name":"other_test"}]
+        plan=targeted.select(self.repo,targets,tests,[brush,hdr],"all")
+        self.assertEqual(plan["tests"],["KisBrushModelTest","kis_rgbe_test"])
+        self.assertIn("kritargbeimport",plan["targets"])
+        with self.assertRaises(ValueError):
+            targeted.select(self.repo,targets,tests,[unrelated],"all")
+        plan=targeted.select(self.repo,targets,tests,[unrelated],"all",allow_partial=True)
+        self.assertEqual(plan["targets"],["kritalibbrush"])
+        self.assertEqual(plan["tests"],[])
+        self.assertEqual(plan["untested_paths"],[unrelated])
+        plan=targeted.select(self.repo,targets,tests,[brush,unrelated],"all",allow_partial=True)
+        self.assertEqual(plan["tests"],["KisBrushModelTest"])
+        self.assertEqual(plan["untested_paths"],[unrelated])
+        with self.assertRaises(ValueError):
+            targeted.select(self.repo,targets,tests,["libs/image/no-owner.cpp"],"all",allow_partial=True)
+
+    def test_flexible_validation_pipeline(self):
+        source=self.root/"proposals"
+        source.mkdir()
+        (source/"discovery-report.json").write_text(json.dumps(
+            {"base_commit":self.commit,"model":"test/model","scope":"libs/image"}))
+        for key, value in [("a"*12,"good"),("b"*12,"bad")]:
+            self.file.write_text("// "+value+"\n")
+            (source/f"{key}.patch").write_bytes(subprocess.check_output(["git","diff","--binary"],cwd=self.repo))
+            (source/f"{key}.json").write_text("{}")
+        git(self.repo,"restore",".")
+        fake=self.root/"fake"
+        fake.mkdir()
+        (fake/"build-and-test.sh").write_text(
+            "set -eu\nif grep -q bad \"$1/libs/image/test.cpp\"; then exit 9; fi\n"
+            "echo '{\"targets\":[\"kritaimage\"],\"tests\":[],\"untested_paths\":[\"libs/image/test.cpp\"]}' > \"$6\"\n")
+        old=pathlib.Path.cwd()
+        try:
+            os.chdir(self.repo)
+            importlib.reload(validate)
+            validate.AGENT=fake
+            dst=self.root/"flex"
+            with patch.object(sys,"argv",["validate.py",str(source),str(dst)]), patch.dict(
+                os.environ, AI_MODEL="test/model",DEBT_SCOPE="libs/image",BASELINE_ONLY="false",
+                RUNNER_TEMP=str(self.root),VALIDATION_POLICY="flexible",VALIDATION_DEPS_OK="success"):
+                validate.main()
+            report=json.loads((dst/"validation-report.json").read_text())
+            self.assertEqual([x["key"] for x in report["compile_only"]],["a"*12])
+            self.assertEqual([x["key"] for x in report["rejected"]],["b"*12])
+            self.assertFalse((dst/("b"*12+".patch")).exists())
+            self.assertEqual(set(validate.publication_entries(report,"flexible")),{"a"*12})
+            self.assertIn("SOMENTE COMPILAÇÃO",validate.validation_description(report["compile_only"][0]))
+
+            dst=self.root/"pending"
+            with patch.object(sys,"argv",["validate.py",str(source),str(dst)]), patch.dict(
+                os.environ, AI_MODEL="test/model",DEBT_SCOPE="libs/image",BASELINE_ONLY="false",
+                RUNNER_TEMP=str(self.root),VALIDATION_POLICY="flexible",VALIDATION_DEPS_OK="failure"):
+                validate.main()
+            report=json.loads((dst/"validation-report.json").read_text())
+            self.assertEqual(len(report["pending"]),2)
+            self.assertFalse(report["validated"])
+            self.assertTrue((dst/("a"*12+".patch")).is_file())
+            self.assertEqual(len(validate.publication_entries(report,"flexible")),2)
+            self.assertIn("VALIDAÇÃO PENDENTE",validate.validation_description(report["pending"][0]))
+            with self.assertRaises(ValueError):
+                validate.publication_entries(dict(report,policy="strict"),"strict")
+            with self.assertRaises(ValueError):
+                validate.publication_entries(dict(report,rejected=[{"key":"a"*12}]),"flexible")
+            report["pending"][0]["baseline_passed"]=True
+            with self.assertRaises(ValueError):
+                validate.publication_entries(report,"flexible")
+        finally:
+            os.chdir(old)
+
     def test_baseline_failure_blocks(self):
         fake = self.root/"fake"
         fake.mkdir()
