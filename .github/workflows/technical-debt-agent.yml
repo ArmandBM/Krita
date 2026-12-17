@@ -77,6 +77,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Prepare and verify Codex sandbox
+        run: bash technical-debt-agent/prepare-sandbox-ubuntu.sh
       - run: npm install -g @openai/codex
       - name: Configure Codex for NanoGPT
         run: |
@@ -117,10 +119,11 @@ jobs:
           AI_MODEL: ${{ inputs.model }}
         run: python technical-debt-agent/agent.py
       - uses: actions/upload-artifact@v4
+        if: always() && !cancelled()
         with:
           name: debt-proposals
           path: ${{ runner.temp }}/debt-output/
-          if-no-files-found: error
+          if-no-files-found: warn
   validate:
     needs: analyze
     if: always() && !cancelled() && github.ref_name == github.event.repository.default_branch && (inputs.baseline_only || (inputs.publish && needs.analyze.result == 'success'))
