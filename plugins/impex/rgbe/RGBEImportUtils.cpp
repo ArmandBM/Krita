@@ -15,7 +15,9 @@
 
  #include <QDataStream>
 #include <QIODevice>
-#include <kis_sequential_iterator.h>
+#include "RGBEImportUtils.h"
+#include <kis_paint_device.h>
+#include <kis_random_accessor_ng.h>
 
 namespace RGBEIMPORT
 {
@@ -62,7 +64,8 @@ bool ReadOldLine(quint8 *image, int width, QDataStream &s)
     return true;
 }
 
-void RGBEToPaintDevice(quint8 *image, int width, KisSequentialIterator &it)
+template<typename Iterator>
+void RGBEToPaintDevice(quint8 *image, int width, Iterator &it)
 {
     for (int j = 0; j < width; j++) {
         it.nextPixel();
@@ -86,7 +89,8 @@ void RGBEToPaintDevice(quint8 *image, int width, KisSequentialIterator &it)
 }
 
 // Load the HDR image.
-bool LoadHDR(QDataStream &s, const int width, const int height, KisSequentialIterator &it)
+template<typename Iterator>
+bool LoadHDRImpl(QDataStream &s, const int width, const int height, Iterator &it)
 {
     quint8 val;
     quint8 code;
@@ -184,6 +188,49 @@ bool LoadHDR(QDataStream &s, const int width, const int height, KisSequentialIte
     }
 
     return true;
+}
+
+bool LoadHDR(QDataStream &s, const int width, const int height, KisSequentialIterator &it)
+{
+    return LoadHDRImpl(s, width, height, it);
+}
+
+bool LoadHDR(QDataStream &s, int width, int height, KisPaintDeviceSP device,
+             bool xMajor, bool flipX, bool flipY)
+{
+    if (!xMajor && !flipX && !flipY) {
+        KisSequentialIterator it(device, {0, 0, width, height});
+        return LoadHDR(s, width, height, it);
+    }
+
+    // The first declared axis selects scanlines; the second selects pixels within a scanline.
+    // Radiance +X and -Y correspond to increasing device coordinates.
+    struct OrientedIterator {
+        KisRandomAccessorSP accessor;
+        int width;
+        int height;
+        bool xMajor;
+        bool flipX;
+        bool flipY;
+        int pixel = -1;
+        int scanline = 0;
+
+        void nextPixel()
+        {
+            if (++pixel == (xMajor ? height : width)) {
+                pixel = 0;
+                ++scanline;
+            }
+            const int x = xMajor ? scanline : pixel;
+            const int y = xMajor ? pixel : scanline;
+            accessor->moveTo(flipX ? width - 1 - x : x, flipY ? height - 1 - y : y);
+        }
+
+        quint8 *rawData() { return accessor->rawData(); }
+    };
+
+    OrientedIterator it{device->createRandomAccessorNG(), width, height, xMajor, flipX, flipY};
+    return LoadHDRImpl(s, xMajor ? height : width, xMajor ? width : height, it);
 }
 
 } // namespace RGBEIMPORT

@@ -16,6 +16,8 @@ class KisRGBETest : public QObject
 private Q_SLOTS:
     void testFiles();
     void testHDR();
+    void testOrientation_data();
+    void testOrientation();
     void testSaveRgbaColorSpace();
     void testRLEOverflow_data();
     void testRLEOverflow();
