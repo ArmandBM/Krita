@@ -20,6 +20,9 @@
 
 class CompositionModel;
 class KisAction;
+class CompositionImageExportTask;
+class QProgressDialog;
+class QThread;
 
 class CompositionDockerDock : public QDockWidget, public KoCanvasObserverBase, public Ui_WdgCompositionDocker {
     Q_OBJECT
@@ -49,12 +52,17 @@ private Q_SLOTS:
     void renameComposition();
     void moveCompositionUp();
     void moveCompositionDown();
+    void finishCompositionExport(bool canceled);
 
 private:
     QPointer<KisCanvas2> m_canvas;
     CompositionModel *m_model;
 
     QVector<KisAction*> m_actions;
+
+    QPointer<CompositionImageExportTask> m_exportTask;
+    QThread *m_exportThread = nullptr;
+    QProgressDialog *m_progressDialog = nullptr;
 };
 
 
