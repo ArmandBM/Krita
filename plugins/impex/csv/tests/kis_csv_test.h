@@ -17,6 +17,8 @@ private Q_SLOTS:
     void testImportFromWriteonly();
     void testExportToReadonly();
     void testImportIncorrectFormat();
+    void testExportGroup_data();
+    void testExportGroup();
 };
 
 #endif
