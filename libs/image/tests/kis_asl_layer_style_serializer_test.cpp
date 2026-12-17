@@ -11,6 +11,8 @@
 #include <QDomDocument>
 #include <QRegularExpression>
 
+#include <cstring>
+
 #include <KoCompositeOpRegistry.h>
 #include <resources/KoAbstractGradient.h>
 #include <resources/KoStopGradient.h>
@@ -27,6 +29,7 @@
 
 
 #define CMP(object, method, value) QCOMPARE(style->object()->method(), value)
+#define CMP_CURVE(object, method, table) QVERIFY2(memcmp(style->object()->method(), table, PSD_LOOKUP_TABLE_SIZE) == 0, #method)
 
 void KisAslLayerStyleSerializerTest::testReading()
 {
@@ -290,6 +293,101 @@ void KisAslLayerStyleSerializerTest::testWritingGlobalPatterns()
     }
 */
 
+}
+
+void KisAslLayerStyleSerializerTest::testCurveRoundTrip()
+{
+    quint8 contourTable[PSD_LOOKUP_TABLE_SIZE];
+    quint8 glossTable[PSD_LOOKUP_TABLE_SIZE];
+
+    for (int i = 0; i < PSD_LOOKUP_TABLE_SIZE; ++i) {
+        contourTable[i] = i < 128 ? 255 - i : i - 128;
+        glossTable[i] = 255 - contourTable[i];
+    }
+
+    KisPSDLayerStyleSP style(new KisPSDLayerStyle());
+
+    style->dropShadow()->setEffectEnabled(true);
+    style->dropShadow()->setContourLookupTable(contourTable);
+
+    style->innerShadow()->setEffectEnabled(true);
+    style->innerShadow()->setContourLookupTable(contourTable);
+
+    style->outerGlow()->setEffectEnabled(true);
+    style->outerGlow()->setContourLookupTable(contourTable);
+
+    style->innerGlow()->setEffectEnabled(true);
+    style->innerGlow()->setContourLookupTable(contourTable);
+
+    style->bevelAndEmboss()->setEffectEnabled(true);
+    style->bevelAndEmboss()->setContourEnabled(true);
+    style->bevelAndEmboss()->setContourLookupTable(contourTable);
+    style->bevelAndEmboss()->setGlossContourLookupTable(glossTable);
+
+    style->satin()->setEffectEnabled(true);
+    style->satin()->setContourLookupTable(contourTable);
+
+    QVector<KisPSDLayerStyleSP> styles;
+
+    {
+        KisAslLayerStyleSerializer serializer;
+        serializer.setStyles(QVector<KisPSDLayerStyleSP>() << style);
+
+        QFile dstFile("test_curve_round_trip.asl");
+        KIS_ASSERT(dstFile.open(QIODevice::WriteOnly));
+        serializer.saveToDevice(dstFile);
+        dstFile.close();
+    }
+
+    {
+        KisAslLayerStyleSerializer serializer;
+        QFile srcFile("test_curve_round_trip.asl");
+        KIS_ASSERT(srcFile.open(QIODevice::ReadOnly));
+        serializer.readFromDevice(srcFile);
+        srcFile.close();
+
+        styles = serializer.styles();
+        QVERIFY(styles.size() == 1);
+        KisPSDLayerStyleSP style = styles.first();
+
+        CMP_CURVE(dropShadow, contourLookupTable, contourTable);
+        CMP_CURVE(innerShadow, contourLookupTable, contourTable);
+        CMP_CURVE(outerGlow, contourLookupTable, contourTable);
+        CMP_CURVE(innerGlow, contourLookupTable, contourTable);
+        CMP_CURVE(bevelAndEmboss, contourLookupTable, contourTable);
+        CMP_CURVE(bevelAndEmboss, glossContourLookupTable, glossTable);
+        CMP_CURVE(satin, contourLookupTable, contourTable);
+    }
+
+    {
+        KisAslLayerStyleSerializer serializer;
+        serializer.setStyles(styles);
+
+        QFile dstFile("test_curve_round_trip_result.asl");
+        KIS_ASSERT(dstFile.open(QIODevice::WriteOnly));
+        serializer.saveToDevice(dstFile);
+        dstFile.close();
+    }
+
+    {
+        KisAslLayerStyleSerializer serializer;
+        QFile srcFile("test_curve_round_trip_result.asl");
+        KIS_ASSERT(srcFile.open(QIODevice::ReadOnly));
+        serializer.readFromDevice(srcFile);
+        srcFile.close();
+
+        styles = serializer.styles();
+        QVERIFY(styles.size() == 1);
+        KisPSDLayerStyleSP style = styles.first();
+
+        CMP_CURVE(dropShadow, contourLookupTable, contourTable);
+        CMP_CURVE(innerShadow, contourLookupTable, contourTable);
+        CMP_CURVE(outerGlow, contourLookupTable, contourTable);
+        CMP_CURVE(innerGlow, contourLookupTable, contourTable);
+        CMP_CURVE(bevelAndEmboss, contourLookupTable, contourTable);
+        CMP_CURVE(bevelAndEmboss, glossContourLookupTable, glossTable);
+        CMP_CURVE(satin, contourLookupTable, contourTable);
+    }
 }
 
 void KisAslLayerStyleSerializerTest::testReadMultipleStyles()

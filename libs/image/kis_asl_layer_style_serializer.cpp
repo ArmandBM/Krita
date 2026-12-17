@@ -381,10 +381,9 @@ QDomDocument KisAslLayerStyleSerializer::formXmlDocument() const
 
             w.writeBoolean("AntA", dropShadow->antiAliased());
 
-            // FIXME: save curves
             w.writeCurve("TrnS",
-                         "Linear",
-                         QVector<QPointF>() << QPointF() << QPointF(255, 255));
+                         "Custom",
+                         lookupTableToCurve(dropShadow->contourLookupTable()));
 
             w.writeBoolean("layerConceals", dropShadow->knocksOut());
             w.leaveDescriptor();
@@ -409,10 +408,9 @@ QDomDocument KisAslLayerStyleSerializer::formXmlDocument() const
 
             w.writeBoolean("AntA", innerShadow->antiAliased());
 
-            // FIXME: save curves
             w.writeCurve("TrnS",
-                         "Linear",
-                         QVector<QPointF>() << QPointF() << QPointF(255, 255));
+                         "Custom",
+                         lookupTableToCurve(innerShadow->contourLookupTable()));
 
             w.leaveDescriptor();
         }
@@ -454,10 +452,9 @@ QDomDocument KisAslLayerStyleSerializer::formXmlDocument() const
 
             w.writeBoolean("AntA", outerGlow->antiAliased());
 
-            // FIXME: save curves
             w.writeCurve("TrnS",
-                         "Linear",
-                         QVector<QPointF>() << QPointF() << QPointF(255, 255));
+                         "Custom",
+                         lookupTableToCurve(outerGlow->contourLookupTable()));
 
             w.writeUnitFloat("Inpr", "#Prc", outerGlow->range());
 
@@ -504,10 +501,9 @@ QDomDocument KisAslLayerStyleSerializer::formXmlDocument() const
 
             w.writeEnum("glwS", "IGSr", innerGlow->source() == psd_glow_center ? "SrcC" : "SrcE");
 
-            // FIXME: save curves
             w.writeCurve("TrnS",
-                         "Linear",
-                         QVector<QPointF>() << QPointF() << QPointF(255, 255));
+                         "Custom",
+                         lookupTableToCurve(innerGlow->contourLookupTable()));
 
             w.writeUnitFloat("Inpr", "#Prc", innerGlow->range());
 
@@ -540,10 +536,9 @@ QDomDocument KisAslLayerStyleSerializer::formXmlDocument() const
             w.writeUnitFloat("blur", "#Pxl", bevelAndEmboss->size());
             w.writeEnum("bvlD", "BESs", bevelAndEmboss->direction() == psd_direction_up ? "In  " : "Out ");
 
-            // FIXME: save curves
             w.writeCurve("TrnS",
-                         "Linear",
-                         QVector<QPointF>() << QPointF() << QPointF(255, 255));
+                         "Custom",
+                         lookupTableToCurve(bevelAndEmboss->contourLookupTable()));
 
             w.writeBoolean("antialiasGloss", bevelAndEmboss->glossAntiAliased());
 
@@ -552,10 +547,9 @@ QDomDocument KisAslLayerStyleSerializer::formXmlDocument() const
             if (bevelAndEmboss->contourEnabled()) {
                 w.writeBoolean("useShape", bevelAndEmboss->contourEnabled());
 
-                // FIXME: save curves
                 w.writeCurve("MpgS",
-                             "Linear",
-                             QVector<QPointF>() << QPointF() << QPointF(255, 255));
+                             "Custom",
+                             lookupTableToCurve(bevelAndEmboss->glossContourLookupTable()));
 
                 w.writeBoolean("AntA", bevelAndEmboss->antiAliased());
                 w.writeUnitFloat("Inpr", "#Prc", bevelAndEmboss->contourRange());
@@ -593,10 +587,9 @@ QDomDocument KisAslLayerStyleSerializer::formXmlDocument() const
             w.writeUnitFloat("Dstn", "#Pxl", satin->distance());
             w.writeUnitFloat("blur", "#Pxl", satin->size());
 
-            // FIXME: save curves
             w.writeCurve("MpgS",
-                         "Linear",
-                         QVector<QPointF>() << QPointF() << QPointF(255, 255));
+                         "Custom",
+                         lookupTableToCurve(satin->contourLookupTable()));
 
             w.leaveDescriptor();
         }
@@ -872,13 +865,77 @@ void convertAndSetBlendMode(const QString &mode, std::function<void(const QStrin
     setBlendMode(compositeOp);
 }
 
+QVector<QPointF> lookupTableToCurve(const quint8 *lookupTable)
+{
+    QVector<QPointF> points;
+    points.append(QPointF(0, lookupTable[0]));
+
+    for (int x = 1; x < PSD_LOOKUP_TABLE_SIZE - 1; ++x) {
+        const int leftSlope = lookupTable[x] - lookupTable[x - 1];
+        const int rightSlope = lookupTable[x + 1] - lookupTable[x];
+
+        if (leftSlope != rightSlope) {
+            points.append(QPointF(x, lookupTable[x]));
+        }
+    }
+
+    points.append(QPointF(PSD_LOOKUP_TABLE_SIZE - 1,
+                          lookupTable[PSD_LOOKUP_TABLE_SIZE - 1]));
+
+    return points;
+}
+
 void convertAndSetCurve(const QString &name, const QVector<QPointF> &points, std::function<void(const quint8 *)> setCurveLookupTable)
 {
-    Q_UNUSED(name);
-    Q_UNUSED(points);
-    Q_UNUSED(setCurveLookupTable);
+    if (points.isEmpty()) {
+        warnKrita << "WARNING:" << "ASL curve" << name << "has no points";
+        return;
+    }
 
-    warnKrita << "convertAndSetBlendMode:" << "Curve conversion is not implemented yet";
+    for (const QPointF &point : points) {
+        if (!qIsFinite(point.x()) || !qIsFinite(point.y())) {
+            warnKrita << "WARNING:" << "ASL curve" << name << "contains a non-finite point";
+            return;
+        }
+    }
+
+    for (int i = 1; i < points.size(); ++i) {
+        if (points[i].x() <= points[i - 1].x()) {
+            warnKrita << "WARNING:" << "ASL curve" << name << "has non-increasing X coordinates";
+            return;
+        }
+    }
+
+    quint8 lookupTable[PSD_LOOKUP_TABLE_SIZE];
+
+    if (points.size() == 1) {
+        const int value = qBound(0, qRound(points.first().y()), 255);
+        for (int x = 0; x < PSD_LOOKUP_TABLE_SIZE; ++x) {
+            lookupTable[x] = value;
+        }
+        setCurveLookupTable(lookupTable);
+        return;
+    }
+
+    int pointIndex = 0;
+
+    for (int x = 0; x < PSD_LOOKUP_TABLE_SIZE; ++x) {
+        while (pointIndex + 2 < points.size() && points[pointIndex + 1].x() < x) {
+            ++pointIndex;
+        }
+
+        double y = points[pointIndex].y();
+
+        if (x > points[pointIndex].x()) {
+            const QPointF &left = points[pointIndex];
+            const QPointF &right = points[pointIndex + 1];
+            y = left.y() + (right.y() - left.y()) * (x - left.x()) / (right.x() - left.x());
+        }
+
+        lookupTable[x] = qBound(0, qRound(y), 255);
+    }
+
+    setCurveLookupTable(lookupTable);
 }
 
 template<typename T>
