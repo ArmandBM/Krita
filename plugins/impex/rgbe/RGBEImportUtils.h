@@ -13,6 +13,8 @@ class QDataStream;
 
 namespace RGBEIMPORT {
     bool LoadHDR(QDataStream &s, const int width, const int height, KisSequentialIterator &it);
+    bool LoadHDR(QDataStream &s, int width, int height, KisPaintDeviceSP device,
+                 bool xMajor, bool flipX, bool flipY);
 }
 
 #endif // RGBE_IMPORT_UTILS_H_

@@ -12,6 +12,9 @@
 
 #include <QBuffer>
 #include <QDataStream>
+#include <QTemporaryFile>
+#include <KoColorProfile.h>
+#include <kis_random_accessor_ng.h>
 #include <RGBEImportUtils.h>
 
 #include <filestest.h>
@@ -63,6 +66,107 @@ void KisRGBETest::testHDR()
                                                            0.01f /* meaningless alpha */));
 
         delete doc2;
+    }
+}
+
+void KisRGBETest::testOrientation_data()
+{
+    QTest::addColumn<QByteArray>("firstAxis");
+    QTest::addColumn<QByteArray>("secondAxis");
+    QTest::addColumn<bool>("rle");
+
+    for (const QByteArray &first : {QByteArray("-Y"), QByteArray("+Y"), QByteArray("+X"), QByteArray("-X")}) {
+        const bool xFirst = first.endsWith('X');
+        for (const char sign : {'+', '-'}) {
+            const QByteArray second = QByteArray(1, sign) + (xFirst ? 'Y' : 'X');
+            for (const bool rle : {false, true}) {
+                const QByteArray name = first + second + (rle ? "-rle" : "-raw");
+                QTest::newRow(name.constData()) << first << second << rle;
+            }
+        }
+    }
+}
+
+void KisRGBETest::testOrientation()
+{
+    QFETCH(QByteArray, firstAxis);
+    QFETCH(QByteArray, secondAxis);
+    QFETCH(bool, rle);
+
+    // Both dimensions must support modern RLE even when scanlines are columns.
+    const int width = rle ? 9 : 3;
+    const int height = rle ? 8 : 2;
+    const bool xFirst = firstAxis.endsWith('X');
+    const int scanlines = xFirst ? width : height;
+    const int scanlineLength = xFirst ? height : width;
+    const QByteArray xAxis = xFirst ? firstAxis : secondAxis;
+    const QByteArray yAxis = xFirst ? secondAxis : firstAxis;
+    QByteArray data = "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n";
+    data += firstAxis + ' ' + QByteArray::number(scanlines) + ' '
+        + secondAxis + ' ' + QByteArray::number(scanlineLength) + '\n';
+
+    for (int line = 0; line < scanlines; ++line) {
+        QByteArray pixels;
+        for (int pixel = 0; pixel < scanlineLength; ++pixel) {
+            int x = xFirst ? line : pixel;
+            int y = xFirst ? pixel : line;
+            if (xAxis.startsWith('-')) {
+                x = width - 1 - x;
+            }
+            if (yAxis.startsWith('+')) {
+                y = height - 1 - y;
+            }
+            // Distinct, exactly representable HDR colors at every position.
+            pixels.append(char(16 + x));
+            pixels.append(char(32 + y));
+            pixels.append(char(64 + x + width * y));
+            pixels.append(char(130));
+        }
+        if (rle) {
+            data.append(char(2));
+            data.append(char(2));
+            data.append(char(0));
+            data.append(char(scanlineLength));
+            for (int channel = 0; channel < 3; ++channel) {
+                data.append(char(scanlineLength));
+                for (int pixel = 0; pixel < scanlineLength; ++pixel) {
+                    data.append(pixels[4 * pixel + channel]);
+                }
+            }
+            // Exercise a repeated component as well as literal RLE packets.
+            data.append(char(128 + scanlineLength));
+            data.append(char(130));
+        } else {
+            data += pixels;
+        }
+    }
+
+    QTemporaryFile file;
+    QVERIFY(file.open());
+    QCOMPARE(file.write(data), qint64(data.size()));
+    QVERIFY(file.flush());
+
+    QScopedPointer<KisDocument> doc(qobject_cast<KisDocument *>(KisPart::instance()->createDocument()));
+    doc->setFileBatchMode(true);
+    KisImportExportManager manager(doc.data());
+    QVERIFY(manager.importDocument(file.fileName(), MIMETYPE).isOk());
+    KisImageSP image = doc->image();
+    QVERIFY(image);
+    QCOMPARE(image->width(), width);
+    QCOMPARE(image->height(), height);
+    QCOMPARE(image->colorSpace()->colorDepthId(), Float32BitsColorDepthID);
+    QVERIFY(*image->colorSpace()->profile() == *KoColorSpaceRegistry::instance()->p709G10Profile());
+
+    KisRandomConstAccessorSP it = image->root()->firstChild()->paintDevice()->createRandomConstAccessorNG();
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            it->moveTo(x, y);
+            const float *pixel = reinterpret_cast<const float *>(it->rawDataConst());
+            QCOMPARE(pixel[0], float(16 + x) / 64.0f);
+            QCOMPARE(pixel[1], float(32 + y) / 64.0f);
+            QCOMPARE(pixel[2], float(64 + x + width * y) / 64.0f);
+            QCOMPARE(pixel[3], 1.0f);
+        }
     }
 }
 
