@@ -120,19 +120,6 @@ RGBEImport::convert(KisDocument *document, QIODevice *io, KisPropertiesConfigura
     len = io->readLine(line.data(), MAXLINE);
     line.resize(len);
 
-    /*
-       TODO: handle flipping and rotation, as per the spec below
-       The single resolution line consists of 4 values, a X and Y label each followed by a numerical
-       integer value. The X and Y are immediately preceded by a sign which can be used to indicate
-       flipping, the order of the X and Y indicate rotation. The standard coordinate system for
-       Radiance images would have the following resolution string -Y N +X N. This indicates that the
-       vertical axis runs down the file and the X axis is to the right (imagining the image as a
-       rectangular block of data). A -X would indicate a horizontal flip of the image. A +Y would
-       indicate a vertical flip. If the X value appears before the Y value then that indicates that
-       the image is stored in column order rather than row order, that is, it is rotated by 90 degrees.
-       The reader can convince themselves that the 8 combinations cover all the possible image orientations
-       and rotations.
-    */
     QRegularExpression resolutionRegExp(QStringLiteral("([+\\-][XY]) ([0-9]+) ([+\\-][XY]) ([0-9]+)\n"));
     QRegularExpressionMatch match = resolutionRegExp.match(QString::fromLatin1(line));
     if (!match.hasMatch()) {
@@ -140,13 +127,18 @@ RGBEImport::convert(KisDocument *document, QIODevice *io, KisPropertiesConfigura
         return ImportExportCodes::InternalError;
     }
 
-    if ((match.captured(1).at(1) != u'Y') || (match.captured(3).at(1) != u'X')) {
+    if (match.captured(1).at(1) == match.captured(3).at(1)) {
         errFile << "Unsupported image orientation in HDR file.";
         return ImportExportCodes::InternalError;
     }
 
-    const int width = match.captured(4).toInt();
-    const int height = match.captured(2).toInt();
+    const bool xMajor = match.captured(1).at(1) == u'X';
+    const QString xAxis = match.captured(xMajor ? 1 : 3);
+    const QString yAxis = match.captured(xMajor ? 3 : 1);
+    const int width = match.captured(xMajor ? 2 : 4).toInt();
+    const int height = match.captured(xMajor ? 4 : 2).toInt();
+    const bool flipX = xAxis.at(0) == u'-';
+    const bool flipY = yAxis.at(0) == u'+';
 
     dbgFile << "RGBE image information:";
     dbgFile << "Program info:" << headerInfo;
@@ -178,9 +170,7 @@ RGBEImport::convert(KisDocument *document, QIODevice *io, KisPropertiesConfigura
     d.m_currentFrame = new KisPaintDevice(image->colorSpace());
 
     QDataStream stream(io);
-    KisSequentialIterator it(d.m_currentFrame, {0, 0, width, height});
-
-    if (!RGBEIMPORT::LoadHDR(stream, width, height, it)) {
+    if (!RGBEIMPORT::LoadHDR(stream, width, height, d.m_currentFrame, xMajor, flipX, flipY)) {
         errFile << "Error loading HDR file.";
         return ImportExportCodes::InternalError;
     }
