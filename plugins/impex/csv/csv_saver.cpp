@@ -27,6 +27,7 @@
 #include <kis_image.h>
 #include <kis_image_animation_interface.h>
 #include <kis_iterator_ng.h>
+#include <kis_layer_utils.h>
 #include <kis_paint_device.h>
 #include <kis_paint_layer.h>
 #include <kis_png_converter.h>
@@ -98,8 +99,7 @@ KisImportExportErrorCode CSVSaver::encode(QIODevice *io)
 
     node = m_image->rootLayer()->firstChild();
 
-    //TODO: correct handling of the layer tree.
-    //for now, only top level paint layers are saved
+    // Keep top-level groups as composed CSV layers.
 
     idx = 0;
 
@@ -119,7 +119,8 @@ KisImportExportErrorCode CSVSaver::encode(QIODevice *io)
             layerRecord->density = (float)(paintLayer->opacity()) / OPACITY_OPAQUE_U8;
             layerRecord->blending = convertToBlending(paintLayer->compositeOpId());
             layerRecord->layer = paintLayer;
-            layerRecord->channel = paintLayer->original()->keyframeChannel();
+            layerRecord->channel = qobject_cast<KisGroupLayer*>(paintLayer)
+                ? nullptr : paintLayer->original()->keyframeChannel();
             layerRecord->last = "";
             layerRecord->frame = 0;
             idx++;
@@ -141,6 +142,15 @@ KisImportExportErrorCode CSVSaver::encode(QIODevice *io)
         int keyframeTime;
 
         for (idx = 0; idx < layers.size(); idx++) {
+            if (qobject_cast<KisGroupLayer*>(layers.at(idx)->layer)) {
+                KisLayerUtils::recursiveApplyNodes(KisNodeSP(layers.at(idx)->layer), [&end](KisNodeSP node) {
+                    const auto channels = node->keyframeChannels();
+                    for (const KisKeyframeChannel *channel : channels) {
+                        end = qMax(end, channel->lastKeyframeTime());
+                    }
+                });
+                continue;
+            }
             KisRasterKeyframeChannel *channel = layers.at(idx)->channel;
 
             if (channel) {
@@ -166,6 +176,8 @@ KisImportExportErrorCode CSVSaver::encode(QIODevice *io)
     }
     int frame = start;
     int step = 0;
+    const int originalTime = animation->currentTime();
+    bool timeSwitched = false;
 
     do {
         qApp->processEvents();
@@ -290,6 +302,9 @@ KisImportExportErrorCode CSVSaver::encode(QIODevice *io)
             for (idx = 0; idx < layers.size(); idx++) {
                 CSVLayerRecord *layer = layers.at(idx);
                 KisRasterKeyframeChannel *channel = layer->channel;
+                const bool isGroup = qobject_cast<KisGroupLayer*>(layer->layer);
+                const bool groupChanged = isGroup &&
+                    (frame == start || !KisTimeSpan::calculateIdenticalFramesRecursive(layer->layer, layer->frame).contains(frame));
 
                 if (channel) {
                     if (frame == start) {
@@ -301,13 +316,22 @@ KisImportExportErrorCode CSVSaver::encode(QIODevice *io)
                     keyframe.clear(); // without animation
                 }
 
-                if ( keyframe || (frame == start) ) {
+                if ( keyframe || (frame == start) || groupChanged ) {
+
+                    if (groupChanged) {
+                        // Regenerate the complete subtree, including masks and blending,
+                        // before copying the group's projection.
+                        animation->switchCurrentTimeAsync(frame, KisImageAnimationInterface::STAO_FORCE_REGENERATION);
+                        m_image->waitForDone();
+                        timeSwitched = true;
+                    }
 
                     if (!m_batchMode) {
                         //emit m_doc->sigProgress(((frame - start) * layers.size() + idx) * 100 /
                         //                        ((end - start) * layers.size()));
                     }
                     retval = getLayer(layer, exportDoc.data(), keyframe, path, frame, idx);
+                    layer->frame = frame;
 
                     if (!retval.isOk())
                         break;
@@ -326,6 +350,11 @@ KisImportExportErrorCode CSVSaver::encode(QIODevice *io)
         }
         step++;
     } while((retval.isOk()) && (step < 8));
+
+    if (timeSwitched) {
+        animation->switchCurrentTimeAsync(originalTime, KisImageAnimationInterface::STAO_FORCE_REGENERATION);
+        m_image->waitForDone();
+    }
 
     qDeleteAll(layers);
 
