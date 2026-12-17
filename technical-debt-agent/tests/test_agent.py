@@ -14,6 +14,7 @@ sys.path.insert(0, str(AGENT))
 import scope
 import agent
 import validate
+import targeted
 
 
 def git(cwd, *args):
@@ -101,7 +102,7 @@ class Tests(unittest.TestCase):
         git(self.repo,"restore",".")
         fake = self.root/"build-tools"
         fake.mkdir()
-        (fake/"build-and-test.sh").write_text('set -eu\nmkdir -p "$2"\nif grep -q bad "$1/libs/image/test.cpp"; then exit 9; fi\necho "<testsuite><testcase/></testsuite>" > "$2/ctest-results.xml"\n')
+        (fake/"build-and-test.sh").write_text('set -eu\nmkdir -p "$2"\nif grep -q bad "$1/libs/image/test.cpp"; then exit 9; fi\necho \'{"targets":["kritaimage","test"],"tests":["libs-image-test"]}\' > "$6"\necho \'<testsuite><testcase name="libs-image-test"/></testsuite>\' > "$2/ctest-results.xml"\n')
         with patch.object(validate,"ROOT",self.repo), patch.object(validate,"AGENT",fake), \
              patch.object(sys,"argv",["validate.py",str(source),str(dst)]), \
              patch.dict(os.environ, DEBT_SCOPE="libs/image",AI_MODEL="test/model",BASELINE_ONLY="false",RUNNER_TEMP=str(self.root)), \
@@ -124,7 +125,9 @@ class Tests(unittest.TestCase):
             finally:
                 os.chdir(old)
         data=json.loads((dst/"validation-report.json").read_text())
-        self.assertEqual(data["baseline"],"passed")
+        self.assertEqual(data["baseline"],"per_patch")
+        self.assertTrue(data["validated"][0]["baseline_passed"])
+        self.assertEqual(data["validated"][0]["tests"],["libs-image-test"])
         self.assertEqual([x["key"] for x in data["validated"]],["a"*12])
         self.assertEqual([x["key"] for x in data["rejected"]],["b"*12])
         self.assertTrue((dst/("a"*12+".patch")).exists())
@@ -144,15 +147,39 @@ class Tests(unittest.TestCase):
             validate.run_logged(["bash", "-c", "sleep 60"],
                                 log, self.repo, os.environ.copy(), 0.2)
 
-    def test_missing_template_preflight(self):
-        result = subprocess.run(
-            ["bash", str(AGENT / "build-and-test.sh"), str(self.repo),
-             str(self.root / "build"), str(self.root / "install")],
-            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        for category in ("animation", "comics", "design", "dslr", "texture"):
-            self.assertIn(f"{category}/.directory", result.stdout)
-        self.assertNotIn("[BUILD] Configuring CMake", result.stdout)
+    def test_targeted_selection(self):
+        def target(name, directory, files, deps=(), kind="EXECUTABLE"):
+            return {"name":name,"dir":directory,"sources":files,
+                    "deps":set(deps),"type":kind,"artifacts":["/tmp/"+name]}
+        targets = {
+            "lib":target("kritaimage","libs/image",["libs/image/test.cpp"],kind="SHARED_LIBRARY"),
+            "direct":target("test_test","libs/image/tests",["libs/image/tests/test_test.cpp"],["lib"]),
+            "other":target("other_test","libs/image/tests",["libs/image/tests/other_test.cpp"],["lib"]),
+            "ui":target("test_test_ui","libs/ui/tests",["libs/ui/tests/test_test_ui.cpp"],["lib"]),
+            "broken":target("test_broken","libs/image/tests",["libs/image/test.cpp"],["lib"]),
+        }
+        tests = [{"name":"libs-image-test_test"},{"name":"libs-image-other_test"},
+                 {"name":"libs-ui-test_test_ui"}]
+        result = targeted.select(self.repo, targets, tests, ["libs/image/test.cpp"], "all")
+        self.assertEqual(result["targets"],["kritaimage","test_test"])
+        self.assertEqual(result["tests"],["libs-image-test_test"])
+        self.assertEqual(targeted.select(self.repo, targets, tests,
+            ["libs/image/test.h"],"all")["tests"],["libs-image-test_test"])
+        with self.assertRaises(ValueError):
+            targeted.select(self.repo, targets, tests, ["libs/image/unmapped.cpp"], "all")
+        with self.assertRaises(ValueError):
+            targeted.select(self.repo, targets, tests, [], "all")
+        self.assertEqual(targeted.select(self.repo, targets, tests, [], "libs/image")["tests"],
+                         ["libs-image-other_test","libs-image-test_test"])
+
+    def test_test_file_only(self):
+        targets = {"t":{"name":"case","dir":"libs/image/tests","type":"EXECUTABLE",
+                        "sources":["libs/image/tests/case.cpp"],"deps":set(),
+                        "artifacts":["/tmp/case"]}}
+        plan = targeted.select(self.repo, targets, [{"name":"libs-image-case"}],
+                               ["libs/image/tests/case.cpp"], "all")
+        self.assertEqual(plan["tests"],["libs-image-case"])
+        self.assertEqual(plan["targets"],["case"])
 
     def test_baseline_failure_blocks(self):
         fake = self.root/"fake"

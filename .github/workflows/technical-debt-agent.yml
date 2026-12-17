@@ -22,7 +22,7 @@ on:
             - '10'
           default: '2'
       baseline_only:
-        description: Compilar e testar somente o código original (sem IA)
+        description: Testar somente a biblioteca selecionada (sem IA; selecione libs/<módulo>)
         type: boolean
         default: false
       module:
@@ -151,7 +151,7 @@ jobs:
         with:
           name: debt-proposals
           path: ${{ runner.temp }}/proposals
-      - name: Validate baseline and patches
+      - name: Validate related targets and tests
         env:
           DEBT_SCOPE: ${{ inputs.module }}
           AI_MODEL: ${{ inputs.model }}

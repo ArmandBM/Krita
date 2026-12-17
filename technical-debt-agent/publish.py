@@ -9,7 +9,7 @@ scope = os.environ['DEBT_SCOPE']
 if scope not in SCOPES:
     raise SystemExit('Escopo inválido')
 report = json.loads((folder/'validation-report.json').read_text())
-if report.get('baseline') != 'passed' or (report['base_commit'], report['model'], report['scope']) != (original, model, scope):
+if report.get('validation_mode') != 'targeted' or report.get('baseline') != 'per_patch' or (report['base_commit'], report['model'], report['scope']) != (original, model, scope):
     raise SystemExit('Relatório de validação incompatível')
 approved = {item['key']: item for item in report['validated']}
 remote = subprocess.check_output(['git','ls-remote','--heads','origin',f'refs/heads/{base}'],text=True).split()
@@ -31,6 +31,8 @@ for patch in sorted(folder.glob('*.patch')):
     branch=f'technical-debt/{model_slug}/{key}-{run_id}-{run_attempt}'
     if key not in approved:
         continue
+    if approved[key].get('baseline_passed') is not True or not approved[key].get('tests') or not approved[key].get('targets'):
+        raise SystemExit('Validação direcionada incompleta')
     meta = patch.with_suffix('.json')
     if digest(patch) != approved[key]['patch_sha256'] or digest(meta) != approved[key]['metadata_sha256']:
         raise SystemExit('Artefato diferente do validado')
@@ -56,8 +58,10 @@ for patch in sorted(folder.glob('*.patch')):
     run('git','push','origin',f'HEAD:refs/heads/{branch}')
 
     body='\n\n'.join(f'**{label}**\n{d[field]}' for label,field in [('Categoria','category'),('Evidências','evidence'),('Contexto','context'),('Impacto e necessidade','impact'),('Solução proposta','solution'),('Riscos','risk'),('Confiança','confidence'),('Função SQALE','formula'),('Teste sugerido','test')])
-    body+=f'\n\nEsforço estimado: {d["minutes"]} minutos.\n\nValidação: baseline e patch aprovados em Linux/Qt5, configuração CMake, build, instalação e CTest (testes registrados e habilitados). Não valida outras plataformas. Revisão humana obrigatória.\n\nID: {key}'
+    body+=f'\n\nEsforço estimado: {d["minutes"]} minutos.\n\nValidação DIRECIONADA: baseline e patch aprovados nos mesmos alvos e testes relacionados em Linux/Qt5. Não inclui build/instalação completos, testes não selecionados ou outras plataformas. Revisão humana obrigatória.\n\nID: {key}'
 
+    body += "\n\nAlvos: " + ", ".join(approved[key]["targets"])
+    body += "\n\nTestes CTest: " + ", ".join(approved[key]["tests"])
     run(
         'gh', 'pr', 'create',
         '--draft',
