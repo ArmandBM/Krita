@@ -17,6 +17,8 @@
 #include <QMenu>
 #include <QAction>
 #include <QProgressDialog>
+#include <QAtomicInt>
+#include <QScopedPointer>
 
 #include <klocalizedstring.h>
 #include <kactioncollection.h>
@@ -44,6 +46,8 @@
 #include <kis_image_animation_interface.h>
 #include <kis_time_span.h>
 #include <KisMimeDatabase.h>
+#include <KisImageBarrierLock.h>
+#include <kis_layer_utils.h>
 
 #ifdef Q_OS_ANDROID
 #include <animation/KisAndroidMediaEncoderRunnable.h>
@@ -51,6 +55,124 @@
 
 
 #include "compositionmodel.h"
+
+
+class CompositionImageExportTask : public QObject
+{
+    Q_OBJECT
+
+public:
+    CompositionImageExportTask(KisImageSP image,
+                               const QVector<KisLayerCompositionSP> &compositions,
+                               const QString &path,
+                               QThread *thread)
+        : m_image(image)
+        , m_compositions(compositions)
+        , m_path(path)
+    {
+        m_image->animationInterface()->moveToThread(thread);
+        m_image->moveToThread(thread);
+
+        KisLayerUtils::recursiveApplyNodes(m_image->root(), [thread](KisNodeSP node) {
+            node->moveToThread(thread);
+        });
+    }
+
+    bool isCanceled() const
+    {
+        return m_cancel.loadAcquire() != 0;
+    }
+
+public Q_SLOTS:
+    void cancel()
+    {
+        m_cancel.storeRelease(1);
+    }
+
+    void start()
+    {
+        int compositionsExported = 0;
+
+        Q_FOREACH (KisLayerCompositionSP composition, m_compositions) {
+            if (isCanceled()) {
+                deleteLater();
+                Q_EMIT canceled();
+                return;
+            }
+
+            if (!composition->isExportEnabled()) {
+                compositionsExported++;
+                Q_EMIT progress(compositionsExported);
+                continue;
+            }
+
+            Q_EMIT progressMessage(i18n("Exporting composition: %1...", composition->name()));
+
+            composition->apply();
+            m_image->refreshGraphAsync();
+            m_image->waitForDone();
+
+            if (isCanceled()) {
+                deleteLater();
+                Q_EMIT canceled();
+                return;
+            }
+
+            const QRect bounds = m_image->bounds();
+
+            QScopedPointer<KisDocument> document(KisPart::instance()->createTemporaryDocument());
+            KisImageSP exportedImage = new KisImage(document->createUndoStore(),
+                                                     bounds.width(),
+                                                     bounds.height(),
+                                                     m_image->colorSpace(),
+                                                     composition->name());
+            exportedImage->setResolution(m_image->xRes(), m_image->yRes());
+            document->setCurrentImage(exportedImage);
+
+            KisPaintLayer *paintLayer = new KisPaintLayer(exportedImage, "projection", OPACITY_OPAQUE_U8);
+            paintLayer->moveToThread(QThread::currentThread());
+            KisPainter painter(paintLayer->paintDevice());
+            painter.bitBlt(QPoint(0, 0), m_image->rootLayer()->projection(), bounds);
+            exportedImage->addNode(paintLayer, exportedImage->rootLayer(), KisLayerSP(0));
+
+            KisLayerUtils::recursiveApplyNodes(exportedImage->root(), [](KisNodeSP node) {
+                node->moveToThread(QThread::currentThread());
+            });
+            exportedImage->animationInterface()->moveToThread(QThread::currentThread());
+            exportedImage->moveToThread(QThread::currentThread());
+
+            exportedImage->refreshGraphAsync();
+            exportedImage->waitForDone();
+
+            document->setFileBatchMode(true);
+            document->exportDocumentSync(m_path + composition->name() + ".png", "image/png");
+
+            if (isCanceled()) {
+                deleteLater();
+                Q_EMIT canceled();
+                return;
+            }
+
+            compositionsExported++;
+            Q_EMIT progress(compositionsExported);
+        }
+
+        deleteLater();
+        Q_EMIT finished();
+    }
+
+Q_SIGNALS:
+    void progress(int value);
+    void progressMessage(const QString &message);
+    void canceled();
+    void finished();
+
+private:
+    KisImageSP m_image;
+    QVector<KisLayerCompositionSP> m_compositions;
+    QString m_path;
+    QAtomicInt m_cancel;
+};
 
 
 CompositionDockerDock::CompositionDockerDock( )
@@ -116,7 +238,16 @@ CompositionDockerDock::CompositionDockerDock( )
 
 CompositionDockerDock::~CompositionDockerDock()
 {
+    if (m_exportTask) {
+        m_exportTask->cancel();
+    }
 
+    if (m_exportThread) {
+        m_exportThread->quit();
+        m_exportThread->wait();
+        delete m_exportThread;
+        m_exportThread = nullptr;
+    }
 }
 
 void CompositionDockerDock::setCanvas(KoCanvasBase * canvas)
@@ -244,95 +375,88 @@ void CompositionDockerDock::updateModel()
 
 void CompositionDockerDock::exportImageClicked()
 {
-    if (m_canvas && m_canvas->viewManager() && m_canvas->viewManager()->image()) {
-        QString path;
-
-        KoFileDialog dialog(0, KoFileDialog::OpenDirectory, "compositiondockerdock");
-        dialog.setCaption(i18n("Select a Directory"));
-        dialog.setDefaultDir(QStandardPaths::writableLocation(QStandardPaths::HomeLocation));
-        path = dialog.filename();
-
-        if (path.isNull()) return;
-
-        if (!path.endsWith('/')) {
-            path.append('/');
-        }
-
-        KisImageSP image = m_canvas->viewManager()->image();
-        QString filename = m_canvas->viewManager()->document()->localFilePath();
-        if (!filename.isEmpty()) {
-            QFileInfo info(filename);
-            path += info.completeBaseName() + '_';
-        }
-
-        KisLayerCompositionSP currentComposition = toQShared(new KisLayerComposition(image, "temp"));
-        currentComposition->store();
-
-        const QString exportWindowTitle = i18n("Exporting Compositions...");
-        QSharedPointer<QProgressDialog> m_progressBar(new QProgressDialog(exportWindowTitle, i18n("Cancel"), 0, 0, this));
-        const int compositionCount = image->compositions().size();
-        m_progressBar->setCancelButton(0); //  TODO: This task should be threaded in the future so that canceling is possible,
-                                           // Additionally, we should also be copying the image and working off that copy to
-                                           // improve runtime performance and allow for the current krita instance to work
-                                           // without locking up. **For now, we will simply make this operation uncancelable.**
-        m_progressBar->setMaximum(compositionCount);
-        m_progressBar->setMinimum(0);
-        m_progressBar->setValue(0);
-        int compositionsExported = 0;
-
-        Q_FOREACH (KisLayerCompositionSP composition, image->compositions()) {
-            if (m_progressBar->wasCanceled()) {
-                break;
-            }
-
-            if (!composition->isExportEnabled()) {
-                compositionsExported++;
-                continue;
-            }
-
-            if (m_progressBar->isHidden()) {
-                m_progressBar->show();
-            }
-
-            m_progressBar->setLabelText(i18n("Exporting composition: %1...", composition->name()));
-
-            // TODO: Extension of above, but this algorithm is highly inefficient.
-            // We should simply a) Deep Copy Image, b) Apply Composition, c) RefreshImageGraph,
-            // d) Export Image.
-            // This task can then be threaded to work in parallel.
-            composition->apply();
-            image->refreshGraphAsync();
-            image->waitForDone();
-
-            QRect r = image->bounds();
-
-            KisDocument *d = KisPart::instance()->createDocument();
-
-            KisImageSP dst = new KisImage(d->createUndoStore(), r.width(), r.height(), image->colorSpace(), composition->name());
-            dst->setResolution(image->xRes(), image->yRes());
-            d->setCurrentImage(dst);
-            KisPaintLayer* paintLayer = new KisPaintLayer(dst, "projection", OPACITY_OPAQUE_U8);
-            KisPainter gc(paintLayer->paintDevice());
-            gc.bitBlt(QPoint(0, 0), image->rootLayer()->projection(), r);
-            dst->addNode(paintLayer, dst->rootLayer(), KisLayerSP(0));
-
-            dst->refreshGraphAsync();
-            dst->waitForDone();
-
-            d->setFileBatchMode(true);
-
-            d->exportDocumentSync(path + composition->name() + ".png", "image/png");
-            compositionsExported++;
-            m_progressBar->setValue(compositionsExported);
-            d->deleteLater();
-        }
-
-        currentComposition->apply();
-
-        image->refreshGraphAsync();
-        image->waitForDone();
+    if (m_exportTask) {
+        return;
     }
 
+    if (!(m_canvas && m_canvas->viewManager() && m_canvas->viewManager()->image())) {
+        return;
+    }
+
+    QString path;
+
+    KoFileDialog dialog(0, KoFileDialog::OpenDirectory, "compositiondockerdock");
+    dialog.setCaption(i18n("Select a Directory"));
+    dialog.setDefaultDir(QStandardPaths::writableLocation(QStandardPaths::HomeLocation));
+    path = dialog.filename();
+
+    if (path.isNull()) return;
+
+    if (!path.endsWith('/')) {
+        path.append('/');
+    }
+
+    KisImageSP image = m_canvas->viewManager()->image();
+    QString filename = m_canvas->viewManager()->document()->localFilePath();
+    if (!filename.isEmpty()) {
+        QFileInfo info(filename);
+        path += info.completeBaseName() + '_';
+    }
+
+    KisImageSP workingImage;
+    QVector<KisLayerCompositionSP> workingCompositions;
+
+    image->barrierLock(true);
+    workingImage = image->clone(false);
+    Q_FOREACH (KisLayerCompositionSP composition, image->compositions()) {
+        workingCompositions.append(toQShared(new KisLayerComposition(*composition, workingImage)));
+    }
+    image->unlock();
+
+    m_exportThread = new QThread();
+    m_exportTask = new CompositionImageExportTask(workingImage, workingCompositions, path, m_exportThread);
+    m_exportTask->moveToThread(m_exportThread);
+
+    const int compositionCount = image->compositions().size();
+    m_progressDialog = new QProgressDialog(i18n("Exporting Compositions..."), i18n("Cancel"), 0, compositionCount, this);
+    m_progressDialog->setWindowModality(Qt::ApplicationModal);
+    m_progressDialog->setValue(0);
+
+    connect(m_progressDialog, &QProgressDialog::canceled,
+            m_exportTask, &CompositionImageExportTask::cancel,
+            Qt::DirectConnection);
+    connect(m_exportTask, &CompositionImageExportTask::progress, m_progressDialog, &QProgressDialog::setValue);
+    connect(m_exportTask, &CompositionImageExportTask::progressMessage, m_progressDialog, &QProgressDialog::setLabelText);
+    connect(m_exportTask, &CompositionImageExportTask::canceled, this, [this]() {
+        finishCompositionExport(true);
+    });
+    connect(m_exportTask, &CompositionImageExportTask::finished, this, [this]() {
+        finishCompositionExport(false);
+    });
+
+    m_exportThread->start();
+    QMetaObject::invokeMethod(m_exportTask, "start", Qt::QueuedConnection);
+    m_progressDialog->show();
+}
+
+void CompositionDockerDock::finishCompositionExport(bool canceled)
+{
+    if (!m_exportThread) {
+        return;
+    }
+
+    if (canceled) {
+        m_progressDialog->setLabelText(i18n("Canceling composition export..."));
+    }
+
+    m_exportThread->quit();
+    m_exportThread->wait();
+    delete m_exportThread;
+    m_exportThread = nullptr;
+    m_exportTask.clear();
+
+    m_progressDialog->deleteLater();
+    m_progressDialog = nullptr;
 }
 
 void CompositionDockerDock::exportAnimationClicked()
