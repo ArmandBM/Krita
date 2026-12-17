@@ -1,0 +1,38 @@
+<svg width="22" height="22" viewBox="0 0 22 22" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<metadata id="metadata7">
+    <rdf:RDF>
+      <cc:Work>
+        <dc:format>image/svg+xml</dc:format>
+        <dc:type
+           rdf:resource="http://purl.org/dc/dcmitype/StillImage" />
+        <dc:date>2026</dc:date>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>superfurryfrog</dc:title>
+          </cc:Agent>
+        </dc:creator>
+        <cc:license
+           rdf:resource="http://creativecommons.org/licenses/by-sa/4.0/" />
+      </cc:Work>
+      <cc:License
+         rdf:about="http://creativecommons.org/licenses/by-sa/4.0/">
+        <cc:permits
+           rdf:resource="http://creativecommons.org/ns#Reproduction" />
+        <cc:permits
+           rdf:resource="http://creativecommons.org/ns#Distribution" />
+        <cc:requires
+           rdf:resource="http://creativecommons.org/ns#Notice" />
+        <cc:requires
+           rdf:resource="http://creativecommons.org/ns#Attribution" />
+        <cc:permits
+           rdf:resource="http://creativecommons.org/ns#DerivativeWorks" />
+        <cc:requires
+           rdf:resource="http://creativecommons.org/ns#ShareAlike" />
+      </cc:License>
+    </rdf:RDF>
+  </metadata>
+<path d="M18 3V15.0078L14.0078 19L14 18.9902V19H4V11.4707C4.30655 11.7452 4.64161 11.9879 5 12.1953V18H13V14H17V4H13.1953C12.9879 3.64161 12.7452 3.30655 12.4707 3H18Z" fill="#D2D2D2"/>
+<path d="M11.4363 3.36295C10.5779 2.55419 9.46077 2.07435 8.2823 2.00795C7.10383 1.94155 5.93975 2.29294 4.99557 3.00012C4.80775 3.14403 4.6304 3.30102 4.46484 3.46997L5.16629 4.17418C5.29921 4.03996 5.44148 3.91529 5.59203 3.8011C6.34819 3.23479 7.2806 2.95333 8.22456 3.00648C9.16851 3.05964 10.0633 3.44399 10.7508 4.0916C10.9158 4.24762 11.0672 4.41737 11.2034 4.599C11.5684 5.08539 11.8175 5.64829 11.9318 6.24507C12.0462 6.84186 12.0228 7.45689 11.8635 8.04332L12.653 8.81663C12.965 8.02419 13.069 7.16526 12.9553 6.32142C12.8415 5.47757 12.5138 4.67679 12.0031 3.99487C11.8325 3.7686 11.6429 3.55715 11.4363 3.36295ZM10.8305 9.82711C10.6988 9.9605 10.5579 10.0845 10.4088 10.1982L10.3988 10.2082C9.54763 10.8434 8.47848 11.1153 7.42641 10.9642C6.37435 10.8131 5.42548 10.2513 4.78841 9.40229C4.42461 8.91592 4.17648 8.35328 4.06282 7.75707C3.94915 7.16085 3.97293 6.5467 4.13235 5.96101L3.34632 5.18353C3.03525 5.97456 2.93132 6.83169 3.04433 7.67398C3.15734 8.51627 3.48357 9.31596 3.9922 9.99736C4.78767 11.058 5.97241 11.7599 7.28604 11.9489C8.59968 12.1379 9.93471 11.7984 10.9977 11.005L11.0108 10.995C11.1963 10.8528 11.3716 10.6978 11.5355 10.5312L11.0422 10.0281L10.8305 9.82711Z" fill="white"/>
+<path d="M5.915 3.5H4.5L6.5 5.5L7.207 4.79297L5.915 3.5Z" fill-rule="evenodd" clip-rule="evenodd" fill="white"/>
+<path d="M9.49997 8.5L8.79297 9.20703L10.207 10.5996L11.5 10.5L9.49997 8.5Z" fill-rule="evenodd" clip-rule="evenodd" fill="white"/>
+</svg>

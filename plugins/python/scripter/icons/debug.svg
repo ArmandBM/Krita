@@ -1,0 +1,37 @@
+<svg width="22" height="22" viewBox="0 0 22 22" fill="none" xmlns="http://www.w3.org/2000/svg" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+<metadata id="metadata7">
+    <rdf:RDF>
+      <cc:Work>
+        <dc:format>image/svg+xml</dc:format>
+        <dc:type
+           rdf:resource="http://purl.org/dc/dcmitype/StillImage" />
+        <dc:date>2026</dc:date>
+        <dc:creator>
+          <cc:Agent>
+            <dc:title>superfurryfrog and Halla Rempt</dc:title>
+          </cc:Agent>
+        </dc:creator>
+        <cc:license
+           rdf:resource="http://creativecommons.org/licenses/by-sa/4.0/" />
+      </cc:Work>
+      <cc:License
+         rdf:about="http://creativecommons.org/licenses/by-sa/4.0/">
+        <cc:permits
+           rdf:resource="http://creativecommons.org/ns#Reproduction" />
+        <cc:permits
+           rdf:resource="http://creativecommons.org/ns#Distribution" />
+        <cc:requires
+           rdf:resource="http://creativecommons.org/ns#Notice" />
+        <cc:requires
+           rdf:resource="http://creativecommons.org/ns#Attribution" />
+        <cc:permits
+           rdf:resource="http://creativecommons.org/ns#DerivativeWorks" />
+        <cc:requires
+           rdf:resource="http://creativecommons.org/ns#ShareAlike" />
+      </cc:License>
+    </rdf:RDF>
+  </metadata>
+<path d="M6 7C6 4.23858 8.23858 2 11 2C13.7614 2 16 4.23858 16 7H6Z" fill="white"/>
+<path d="M11 19C14.3137 19 17 16.3137 17 13V8H12V14H10V8H5L5 13C5 16.3137 7.68629 19 11 19Z" fill="white"/>
+<path d="M18 15.1738C19.1647 15.5859 20 16.6941 20 18H21C21 16.1362 19.7252 14.57 18 14.126V15.1738ZM4 14.126C2.27477 14.57 1 16.1362 1 18H2C2 16.6941 2.83532 15.5859 4 15.1738V14.126ZM18 10V11H22V10H18ZM0 10V11H4V10H0ZM20 3C20 4.30574 19.1645 5.413 18 5.8252V6.87402C19.7252 6.42998 21 4.86384 21 3H20ZM1 3C1 4.86384 2.27477 6.42998 4 6.87402V5.8252C2.83548 5.413 2 4.30574 2 3H1Z" fill="white"/>
+</svg>
